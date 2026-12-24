@@ -1,0 +1,11 @@
+services:
+  bluesky-search:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "127.0.0.1:18081:3000"
+    volumes:
+      - auth:/data
+volumes:
+  auth:

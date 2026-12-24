@@ -1,0 +1,43 @@
+name: CI
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: npm
+          registry-url: https://registry.npmjs.org
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm test
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build linux/amd64 image
+        run: |
+          docker build --platform linux/amd64 -t bluesky-search-mcp:ci .
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' bluesky-search-mcp:ci)" = linux/amd64
+      - name: Check container startup and authentication
+        run: |
+          docker run -d --name bsky-ci -p 127.0.0.1:18081:3000 \
+            -e PUBLIC_URL=https://example.org -e ADMIN_SECRET="$(openssl rand -hex 32)" \
+            bluesky-search-mcp:ci
+          trap 'docker logs bsky-ci; docker rm -f bsky-ci' EXIT
+          curl -fsS --retry 8 --retry-connrefused --retry-delay 1 http://127.0.0.1:18081/health | grep -q '"ok":true'
+          test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:18081/mcp)" = 401
