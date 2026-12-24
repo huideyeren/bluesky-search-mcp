@@ -161,6 +161,18 @@ test("ChatGPT consent, PKCE, MCP search and rotation", async (t) => {
   valid = true;
   /** 同意画面と一時 Cookie を発行する応答。 */
   const page = await fetch(authorize);
+  await t.test(
+    "Consent form preserves POST Origin and rejects opaque origins",
+    async () => {
+      assert.equal(page.headers.get("referrer-policy"), "strict-origin");
+      /** ブラウザーが送信元を伏せた場合も認可しない。 */
+      const denied = await fetch(base + "/authorize", {
+        method: "POST",
+        headers: { origin: "null" },
+      });
+      assert.equal(denied.status, 403);
+    }
+  );
   /** 次の要求に付けるために属性を除いた Cookie。 */
   const cookie = page.headers.get("set-cookie").split(";")[0];
   /** フォームに埋め込まれる値と同じ同意識別子。 */

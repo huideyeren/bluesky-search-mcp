@@ -165,6 +165,8 @@ export function auth(
     }
     /** フォームと Cookie を同じ認可要求に結び付ける、5 分間有効な使い捨て識別子。 */
     const ticket = issue("consent", 300, JSON.stringify(parsed.data));
+    // フォーム POST の Origin を維持し、認可クエリは Referer に含めない。
+    res.set("Referrer-Policy", "strict-origin");
     res.cookie("__Host-consent", ticket, {
       secure: true,
       httpOnly: true,
