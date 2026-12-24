@@ -4,7 +4,7 @@ Node.js 26 + TypeScript。個人用の読み取り専用 Streamable HTTP サー�
 
 1. `cp .env.example .env && chmod 600 .env`。PUBLIC_URL を専用の HTTPS オリジンに変更（末尾の / は不要）。ADMIN_SECRET は `openssl rand -hex 32` の出力を設定する。
 2. 匿名検索なら BSKY_IDENTIFIER と BSKY_APP_PASSWORD は空欄。403 等で認証が必要な場合は bsky.social のハンドルと専用アプリパスワードを両方設定する。通常のパスワードは使用しない。
-3. `docker compose up -d --build`。ホスト上のリバースプロキシから 127.0.0.1:18081 へ全パスを転送する。別コンテナからは共有ネットワークに接続して bluesky-search:3000 を使う。キャッシュとクエリ文字列のログは無効化し、/authorize にレート制限を設定する。
+3. 公開済みイメージを使う場合は `docker compose pull` → `docker compose up -d`。初回リリース前やローカルビルド時は `docker compose -f compose.build.yml up -d --build`。ホスト上のリバースプロキシから 127.0.0.1:18081 へ全パスを転送する。別コンテナからは共有ネットワークに接続して bluesky-search:3000 を使う。キャッシュとクエリ文字列のログは無効化し、/authorize にレート制限を設定する。
 4. `curl -i http://127.0.0.1:18081/health` が 200、公開 URL の /mcp が未認証で 401 を返すことを確認する。
 5. ChatGPT の接続先は PUBLIC_URL に /mcp を追加。OAuth と CIMD を選択し、自分のドメインの承認画面でのみ ADMIN_SECRET を入力する。
 
@@ -22,6 +22,20 @@ ChatGPT の固定 CIMD (https://chatgpt.com/oauth/client.json) のみ許可。RF
 
 `npm ci --registry=https://registry.npmjs.org/` → `npm run check` → `npm test` → `npm start`。ローカルは 127.0.0.1:3000。テストは外部APIを模擬し、HTTPポートを開かず SDK クライアントから呼び出す。
 
-## CI
+## CI とリリース
 
-GitHub Actions は push、プルリクエスト、手動実行で起動する。Node.js 26 で npm ci、型チェック、テストがすべて成功した場合のみ linux/amd64 イメージをビルドする。イメージの OS と CPU を検査し、コンテナを起動して /health の応答と未認証の /mcp が 401 を返すことを確認する。テストには実際のアカウントやシークレットは不要。イメージはランナー内でのみ使用し、レジストリには公開しない。
+ブランチへの push、PR、手動実行、GitHub Release の公開時に Node.js 26 で依存関係のインストール、型チェック、テストを実行する。成功したら linux/amd64 イメージをビルドし、OS・CPU、起動後の /health、未認証の /mcp（401）を検査する。起動中の接続リセットも再試行する。
+
+GitHub Release を公開したときだけ、検査済みのイメージを `ghcr.io/huideyeren/bluesky-search-mcp` へ送信する。タグの push や下書き保存だけでは公開されない。
+
+- 正式版はリリースタグ（例 `v0.1.0`）と `latest` を更新する。旧バージョンを正式版として後から公開した場合も latest は移動する。
+- プレリリースはリリースタグのみ更新する。Docker で使えるタグを選び、latest は予約する。
+- 初回公開後に GHCR のパッケージ公開範囲を確認する。非公開のまま使う場合は配備先で読み取り権限のあるアカウントで `docker login ghcr.io` を実行する。
+
+配備先では compose.yml と .env を同じディレクトリに置く。既定は latest。特定の版に固定するには .env に `IMAGE_TAG=v0.1.0` のように指定する。更新時は同じ Compose プロジェクトで以下を実行し、認可 DB の名前付きボリュームを引き継ぐ。
+
+```sh
+docker compose pull
+docker compose up -d
+docker compose logs --tail=50 bluesky-search
+```

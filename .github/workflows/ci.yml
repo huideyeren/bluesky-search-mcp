@@ -1,5 +1,11 @@
 name: CI
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -9,10 +15,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: '26'
           cache: npm
@@ -23,15 +29,18 @@ jobs:
 
   build:
     needs: test
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Build linux/amd64 image
         run: |
-          docker build --platform linux/amd64 -t bluesky-search-mcp:ci .
+          docker build --platform linux/amd64 --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$GITHUB_SHA" -t bluesky-search-mcp:ci .
           test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' bluesky-search-mcp:ci)" = linux/amd64
       - name: Check container startup and authentication
         run: |
@@ -39,5 +48,30 @@ jobs:
             -e PUBLIC_URL=https://example.org -e ADMIN_SECRET="$(openssl rand -hex 32)" \
             bluesky-search-mcp:ci
           trap 'docker logs bsky-ci; docker rm -f bsky-ci' EXIT
-          curl -fsS --retry 8 --retry-connrefused --retry-delay 1 http://127.0.0.1:18081/health | grep -q '"ok":true'
+          curl -fsS --retry 20 --retry-all-errors --retry-delay 1 --max-time 3 \
+            --output "$RUNNER_TEMP/health.json" http://127.0.0.1:18081/health
+          jq -e '.ok == true' "$RUNNER_TEMP/health.json"
           test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:18081/mcp)" = 401
+
+      - name: Publish tested image to GHCR
+        if: github.event_name == 'release' && github.event.action == 'published'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ || "$TAG" == latest ]]; then
+            echo "::error::Use a Docker-compatible release tag other than latest"
+            exit 1
+          fi
+          image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker tag bluesky-search-mcp:ci "$image:$TAG"
+          docker push "$image:$TAG"
+          if [[ "$PRERELEASE" == false ]]; then
+            docker tag bluesky-search-mcp:ci "$image:latest"
+            docker push "$image:latest"
+          fi

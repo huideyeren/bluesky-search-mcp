@@ -1,6 +1,7 @@
 services:
   bluesky-search:
-    build: .
+    image: ghcr.io/huideyeren/bluesky-search-mcp:${IMAGE_TAG:-latest}
+    platform: linux/amd64
     restart: unless-stopped
     env_file: .env
     ports:
