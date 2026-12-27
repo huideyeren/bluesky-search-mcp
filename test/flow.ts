@@ -24,7 +24,7 @@ test("ChatGPT consent, PKCE, MCP search and rotation", async (t) => {
   /** 検索条件と API 呼び出し回数を検証するための送信先履歴。 */
   const searches = [];
   /** CIMD 取得と Bluesky 検索を模擬応答に差し替えたテスト対象。 */
-  const app = createApp(
+  let app = createApp(
     { PUBLIC_URL: origin, ADMIN_SECRET: password },
     db,
     async (url) => {
@@ -270,6 +270,52 @@ test("ChatGPT consent, PKCE, MCP search and rotation", async (t) => {
       const result = await search({ q: "busy" });
       assert.equal(result.isError, true);
       assert.equal(result.content[0].text, "Bluesky HTTP 429");
+    }
+  );
+  await t.test(
+    "Recover expired Bluesky sessions without retrying invalid requests",
+    async () => {
+      /** 認証要求ごとに異なるテスト用 JWT を生成するカウンター。 */
+      let logins = 0;
+      /** 検索時に実際に使用した認証ヘッダーの履歴。 */
+      const headers = [];
+      /** 同じ検索条件で異なる上流エラーを再現する。 */
+      let error = "ExpiredToken";
+      app = createApp(
+        {
+          PUBLIC_URL: origin,
+          ADMIN_SECRET: password,
+          BSKY_IDENTIFIER: "test.example",
+          BSKY_APP_PASSWORD: "dummy",
+        },
+        db,
+        async (url, init) => {
+          if (String(url).endsWith(".createSession"))
+            return Response.json({ accessJwt: "jwt" + ++logins });
+          headers.push(init.headers.Authorization);
+          if (headers.length === 2) return Response.json({ posts: [] });
+          return Response.json(
+            { error, message: "private details" },
+            { status: 400 }
+          );
+        }
+      );
+      assert.equal((await search({ q: "井の頭公園" })).isError ?? false, false);
+      assert.deepEqual(headers, ["Bearer jwt1", "Bearer jwt2"]);
+      error = "InvalidRequest";
+      assert.equal(
+        (await search({ q: "test" })).content[0].text,
+        "Bluesky HTTP 400 (InvalidRequest)"
+      );
+      assert.equal(headers.length, 3);
+      assert.equal(logins, 2);
+      error = "ExpiredToken";
+      assert.equal(
+        (await search({ q: "test" })).content[0].text,
+        "Bluesky HTTP 400 (ExpiredToken)"
+      );
+      assert.equal(headers.length, 5);
+      assert.equal(logins, 3);
     }
   );
   /** 使用済みの更新トークンによる再交換が拒否されることを確認する要求。 */

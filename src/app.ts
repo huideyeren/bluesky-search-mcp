@@ -129,32 +129,60 @@ export function createApp(
       .parse((await response.json()).accessJwt);
   }
   /**
-   * 検索を一度実行し、401 のときは使用したセッションだけを破棄する。
+   * 認証失敗時は使用したセッションだけを破棄し、初回に限り再ログインする。
    * @param url - サーバー側で構築した Bluesky の検索 URL。
-   * @returns 再試行の判断に使う、本文を読み取る前の HTTP 応答。
+   * @param retry - 再認証を一度だけ許可するフラグ。
+   * @returns HTTP 応答と、外部に表示できる既知のエラー名。
    */
-  async function search(url: URL) {
+  async function search(
+    url: URL,
+    retry = true
+  ): Promise<{ response: Response; code?: string }> {
     if (identifier)
       session ??= login().catch((e) => {
         session = undefined;
         throw e;
       });
+    /** 並行リクエストが再取得したセッションを消さないための参照。 */
+    const current = session;
     /** 今回の検索で使用する Bluesky JWT。匿名検索時は undefined。 */
-    const token = await session;
+    const token = await current;
     /** 再ログインの要否を判定する検索 API の応答。 */
     const response = await request(url, {
       headers: token ? { Authorization: "Bearer " + token } : {},
       redirect: "error",
       signal: AbortSignal.timeout(15000),
     });
-    if (
-      token &&
-      response.status === 401 &&
-      session &&
-      (await session) === token
-    )
-      session = undefined;
-    return response;
+    if (response.ok) return { response };
+    /** 検索語やトークンを含み得る上流の自由記述は記録しない。 */
+    const body = await response.json().catch(() => null);
+    /** 応答やログに出すエラー名を既知の値に限定する。 */
+    const code = z
+      .enum([
+        "ExpiredToken",
+        "InvalidToken",
+        "InvalidRequest",
+        "BadQueryString",
+        "AuthRequired",
+        "RateLimitExceeded",
+      ])
+      .safeParse(body?.error).data;
+    /** 通常の入力エラーは再試行せず、認証付きの検索だけを対象にする。 */
+    const reauth =
+      !!token &&
+      (response.status === 401 ||
+        (response.status === 400 &&
+          (code === "ExpiredToken" || code === "InvalidToken")));
+    console.warn("Bluesky search failed", {
+      status: response.status,
+      code: code ?? "Unknown",
+      retrying: reauth && retry,
+    });
+    if (reauth) {
+      if (session === current) session = undefined;
+      if (retry) return search(url, false);
+    }
+    return { response, code };
   }
   app.post("/mcp", express.json(), async (req, res) => {
     /** HTTP リクエストごとに作成し、接続終了時に閉じる MCP サーバー。 */
@@ -185,14 +213,13 @@ export function createApp(
           content: [{ type: "text" as const, text }],
         });
         try {
-          /** 認証付き検索で 401 が返った場合に限り、一度だけ再取得する応答。 */
-          let response = await search(url);
-          if (identifier && response.status === 401)
-            response = await search(url);
+          /** 再認証の判定を終えた検索応答と公開可能なエラー名。 */
+          const { response, code } = await search(url);
           if (!response.ok)
             return fail(
               "Bluesky HTTP " +
                 response.status +
+                (code ? " (" + code + ")" : "") +
                 (!identifier && [401, 403].includes(response.status)
                   ? " — configure Bluesky app password"
                   : "")
